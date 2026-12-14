@@ -12,7 +12,7 @@ use crate::blink::{BlinkController, Frame, Mode};
 use crate::claude::events::{EventTail, MAX_LOG_BYTES, rotate_if_large};
 use crate::claude::registry::read_registry;
 use crate::config::Config;
-use crate::input::{InputActivity, create_input_activity, wall_clock};
+use crate::input::{Clock, InputActivity, create_input_activity, wall_clock};
 use crate::model::ActivitySnapshot;
 use crate::power::{PowerState, create_power_state};
 use crate::render::renderer::{RenderOptions, Renderer};
@@ -41,6 +41,9 @@ pub struct Daemon<D: Display> {
     pub renderer: Renderer,
     pub blink: BlinkController,
     pub power: Option<PowerState>,
+    /// Seconds on a clock that never jumps: paces the daemon's own timers (reconnect, registry
+    /// poll). Wall time can jump an hour when NTP corrects a local-time RTC at boot.
+    pub mono: Clock,
     /// The screen was turned off for a system sleep that is not over yet.
     asleep: bool,
     seen_resumes: u64,
@@ -80,6 +83,7 @@ impl<D: Display> Daemon<D> {
             blink,
             seen_resumes: power.as_ref().map_or(0, PowerState::resumes),
             power,
+            mono: monotonic_clock(),
             asleep: false,
             last_step: None,
             shadow: None,
@@ -99,9 +103,10 @@ impl<D: Display> Daemon<D> {
         if !events.is_empty() {
             self.tracker.apply_events(&events);
         }
-        if self.snap.is_none() || !events.is_empty() || now - self.snap_at >= SNAPSHOT_EVERY {
+        let mono = (self.mono)();
+        if self.snap.is_none() || !events.is_empty() || mono - self.snap_at >= SNAPSHOT_EVERY {
             self.snap = Some(self.tracker.snapshot(now));
-            self.snap_at = now;
+            self.snap_at = mono;
         }
         let asleep = self.sleep_or_wake(now);
         let snap = self.snap.as_ref().expect("set above");
@@ -113,9 +118,9 @@ impl<D: Display> Daemon<D> {
             Mode::Idle => self.renderer.idle(snap, frame.shift),
             Mode::Dashboard => self.renderer.dashboard(snap, frame.borders, frame.outer),
         };
-        self.ensure_connected(now);
+        self.ensure_connected(mono);
         if self.display.connected() {
-            self.push(img, frame.brightness, now);
+            self.push(img, frame.brightness, mono);
         }
         frame
     }
@@ -163,11 +168,12 @@ impl<D: Display> Daemon<D> {
         self.power.as_ref().is_some_and(PowerState::sleeping)
     }
 
-    fn ensure_connected(&mut self, now: f64) {
-        if self.display.connected() || now < self.next_connect {
+    /// `mono`: seconds on [`Daemon::mono`].
+    fn ensure_connected(&mut self, mono: f64) {
+        if self.display.connected() || mono < self.next_connect {
             return;
         }
-        self.next_connect = now + RECONNECT_EVERY;
+        self.next_connect = mono + RECONNECT_EVERY;
         if let Err(e) = self.display.open() {
             let msg = e.to_string();
             if self.last_error.as_deref() != Some(&msg) {
@@ -206,7 +212,7 @@ impl<D: Display> Daemon<D> {
     /// which the shadow records exactly, so the next step diffs against what is really shown.
     /// A full redraw (no shadow) and the frame after [`MAX_PREEMPTIONS`] abandoned ones always
     /// go out completely.
-    fn push(&mut self, img: Canvas, brightness: u8, now: f64) {
+    fn push(&mut self, img: Canvas, brightness: u8, mono: f64) {
         let started = Instant::now();
         let rects = dirty_rects(self.shadow.as_ref(), &img, TILE);
         let batches = bands(&rects, BAND_BYTES);
@@ -249,7 +255,7 @@ impl<D: Display> Daemon<D> {
                 self.display.close();
                 self.behind = false;
                 self.preempt_streak = 0;
-                self.next_connect = now + RECONNECT_EVERY;
+                self.next_connect = mono + RECONNECT_EVERY;
             }
         }
     }
@@ -286,6 +292,12 @@ pub fn build<D: Display>(cfg: &Config, display: D) -> Daemon<D> {
         Some(create_input_activity()),
         Some(create_power_state()),
     )
+}
+
+/// Seconds since this call, on a clock that never jumps.
+fn monotonic_clock() -> Clock {
+    let start = Instant::now();
+    Arc::new(move || start.elapsed().as_secs_f64())
 }
 
 /// The configured hardware screen.
@@ -406,7 +418,8 @@ mod tests {
                 Box::new(move |_| r.borrow().clone()),
             );
             let tail = EventTail::new(&cfg.events_file, false);
-            let daemon = Daemon::new(cfg.clone(), display, tracker, tail, input, None);
+            let mut daemon = Daemon::new(cfg.clone(), display, tracker, tail, input, None);
+            daemon.mono = clock.clock();
             Env {
                 cfg,
                 registry,
@@ -491,6 +504,23 @@ mod tests {
         assert_eq!(env.daemon.display.sent[..40], full_redraw()[..]);
     }
 
+    #[test]
+    fn wall_clock_jumping_back_does_not_delay_reconnect() {
+        // at boot NTP moved the clock back an hour just after a failed open
+        let mono = TestClock::at(0.0);
+        let mut env = Env::new(None, TestClock::at(t0()));
+        env.daemon.mono = mono.clock();
+        env.daemon.display.available = false;
+        env.daemon.step(env.clock.get());
+        assert!(!env.daemon.display.connected());
+
+        env.clock.set(env.clock.get() - 3600.0);
+        env.daemon.display.available = true;
+        mono.set(RECONNECT_EVERY + 1.0);
+        env.daemon.step(env.clock.get());
+        assert!(env.daemon.display.connected());
+    }
+
     /// A [`Sim`] that appends a hook event to the log after chosen upload batches.
     struct Hooky {
         sim: Sim,
@@ -562,6 +592,7 @@ mod tests {
         env.daemon.display.log = env.cfg.events_file.clone();
         env.daemon.step(t0());
         let now = t0() + 1.0;
+        env.clock.set(now);
         env.registry.borrow_mut().extend([
             reg("s2", "busy", now, now - 60.0),
             reg("s3", "busy", now, now - 30.0),

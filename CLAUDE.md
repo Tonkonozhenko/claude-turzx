@@ -67,6 +67,10 @@ verification are in `openspec/changes/archive/2026-12-10-claude-activity-screen/
     resume.
   - zbus 6 has no blocking API: the backend drives the async API with `zbus::block_on` and must never block
     inside that future.
+- Boot on this PC: the RTC holds local time (dual boot), so NTP moves the wall clock back an hour about 2 s
+  after the daemon starts. At that point the first open has usually just failed with EACCES, because the uaccess
+  ACL arrives only once the session is active. The daemon's own timers (reconnect, registry poll) therefore run
+  on `Daemon::mono`, never on wall time; seen 2026-12-14, when a wall-clock retry stalled for an hour.
 - The user is not in `dialout`. Device access comes from `contrib/60-turzx.rules` (uaccess).
 
 ## Conventions
