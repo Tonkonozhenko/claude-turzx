@@ -75,6 +75,8 @@ verification are in `openspec/changes/archive/2026-12-10-claude-activity-screen/
 
 ## Conventions
 
+- After committing a code change, reinstall and restart the running daemon:
+  `cargo install --locked --path crates/claude-turzx && systemctl --user restart claude-turzx`.
 - Run `cargo` with `--locked`. Linters run only through `pre-commit run` (fmt, clippy `-D warnings`,
   cargo-deny licences, notices, crate graph).
 - Licence: Apache-2.0. No GPL/LGPL/AGPL dependencies; `deny.toml` holds the allowlist. After dependency changes,
