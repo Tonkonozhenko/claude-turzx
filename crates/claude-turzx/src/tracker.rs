@@ -121,6 +121,8 @@ pub type RegistryFn = Box<dyn FnMut(&Path) -> Vec<RegistryEntry>>;
 pub struct Tracker {
     pub sessions_dir: PathBuf,
     pub idle_threshold: f64,
+    /// Waiting (input or idle) longer than this -> dormant; 0 = off.
+    pub dormant_after: f64,
     pub recent_max: usize,
     pub recent_window: f64,
     pub totals_interval: f64,
@@ -145,6 +147,7 @@ impl Tracker {
         Tracker {
             sessions_dir: sessions_dir.into(),
             idle_threshold: 30.0 * 60.0,
+            dormant_after: 60.0 * 60.0,
             recent_max: 5,
             recent_window: 24.0 * 3600.0,
             totals_interval: 5.0,
@@ -253,6 +256,7 @@ impl Tracker {
         }
         let ids: HashSet<String> = entries.iter().map(|e| e.session_id.clone()).collect();
         let mut live = Vec::with_capacity(entries.len());
+        let mut dormant = Vec::new();
 
         for entry in &entries {
             let sid = &entry.session_id;
@@ -283,7 +287,15 @@ impl Tracker {
             if state == SessionState::WaitingInput && now - since > self.idle_threshold {
                 state = SessionState::Idle;
             }
-            live.push(self.session(entry, state, since, detail));
+            let is_dormant = self.dormant_after > 0.0
+                && matches!(state, SessionState::WaitingInput | SessionState::Idle)
+                && now - since > self.dormant_after;
+            let s = self.session(entry, state, since, detail);
+            if is_dormant {
+                dormant.push(s);
+            } else {
+                live.push(s);
+            }
         }
 
         // sessions that disappeared from the registry -> recent history
@@ -323,6 +335,7 @@ impl Tracker {
         let totals = self.daily_totals(now, &ids);
         let limits = self.limits.as_mut().and_then(|l| l.read(now));
         ActivitySnapshot::new(now, live, recent, totals, last_ended_at, limits)
+            .with_dormant(dormant)
     }
 
     fn running_bg_tasks(&mut self, sid: &str, now: f64) -> usize {
@@ -681,6 +694,74 @@ mod tests {
     }
 
     #[test]
+    fn long_wait_becomes_dormant_and_activity_wakes_it() {
+        let t = t0();
+        let h = 3600.0;
+        let mut s = setup();
+        s.registry.borrow_mut().extend([
+            entry("idle", "busy", t - 10.0),
+            entry("perm", "busy", t - 10.0),
+        ]);
+        s.tracker.snapshot(t);
+        s.tracker.apply_events(&[
+            ev("Stop", t, None, "idle", None),
+            ev("PermissionRequest", t, None, "perm", Some("Bash")),
+        ]);
+        s.registry.borrow_mut()[0] = entry("idle", "idle", t + 0.1);
+
+        // still within the threshold: a normal card
+        let snap = s.tracker.snapshot(t + h - 1.0);
+        assert_eq!(snap.live.len(), 2);
+        assert!(snap.dormant.is_empty());
+
+        // past it: only the waiting session goes dormant, out of the attention count
+        let snap = s.tracker.snapshot(t + 4.0 * h);
+        let ids = |v: &[crate::model::Session]| {
+            v.iter().map(|x| x.session_id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&snap.dormant), ["idle"]);
+        assert_eq!(ids(&snap.live), ["perm"]);
+        assert_eq!(snap.attention().len(), 1);
+
+        // a new prompt brings it back
+        s.tracker.apply_events(&[ev(
+            "UserPromptSubmit",
+            t + 4.0 * h + 1.0,
+            None,
+            "idle",
+            None,
+        )]);
+        let snap = s.tracker.snapshot(t + 4.0 * h + 2.0);
+        assert!(snap.dormant.is_empty());
+        assert!(
+            snap.live
+                .iter()
+                .any(|x| x.session_id == "idle" && x.state == S::Working)
+        );
+
+        // dormant again later, then its process exits -> recent history
+        s.tracker
+            .apply_events(&[ev("Stop", t + 4.0 * h + 3.0, None, "idle", None)]);
+        let later = t + 6.0 * h;
+        assert_eq!(ids(&s.tracker.snapshot(later).dormant), ["idle"]);
+        s.registry.borrow_mut().remove(0);
+        let snap = s.tracker.snapshot(later + 1.0);
+        assert!(snap.dormant.is_empty());
+        assert!(snap.recent.iter().any(|r| r.session_id == "idle"));
+    }
+
+    #[test]
+    fn dormant_after_zero_disables() {
+        let t = t0();
+        let mut s = setup();
+        s.tracker.dormant_after = 0.0;
+        s.registry.borrow_mut().push(entry("s1", "idle", t));
+        let snap = s.tracker.snapshot(t + 48.0 * 3600.0);
+        assert!(snap.dormant.is_empty());
+        assert_eq!(snap.live.len(), 1);
+    }
+
+    #[test]
     fn ask_user_question_is_your_turn() {
         let t = t0();
         let mut s = setup();
@@ -846,6 +927,7 @@ mod tests {
         );
         // a task whose notification never came stops counting after BG_TASK_MAX_AGE
         let mut s2 = setup();
+        s2.tracker.dormant_after = 0.0;
         fs::write(
             s2.projects.join("-home-u-projects-turzx/s1.jsonl"),
             format!("{started}\n"),

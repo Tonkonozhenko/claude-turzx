@@ -72,6 +72,13 @@ verification are in `openspec/changes/archive/2026-12-10-claude-activity-screen/
   ACL arrives only once the session is active. The daemon's own timers (reconnect, registry poll) therefore run
   on `Daemon::mono`, never on wall time; seen 2026-12-14, when a wall-clock retry stalled for an hour.
 - The user is not in `dialout`. Device access comes from `contrib/60-turzx.rules` (uaccess).
+- IDE hosts leave `claude` running after the user is done with it, so the registry shows it as live and idle. That
+  is why dormant sessions and `claude-turzx close` exist. Seen 2026-12-15:
+  - PyCharm/GoLand Air runs the agent under `air-session host --keep-awake`, a child of `systemd --user` and not
+    of the IDE. Closing the tab only detaches; `/run/user/$UID/air-session/logs/<id>.end` appears once it ends.
+  - Zed's `claude-agent-acp` keeps one `claude` per thread, with stdin on a socket.
+  - SIGTERM to the `claude` pid ended both cleanly: the Air host exited with code 0 and the registry file was
+    removed.
 
 ## Conventions
 

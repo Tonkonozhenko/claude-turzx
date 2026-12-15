@@ -43,6 +43,12 @@ When the computer suspends or hibernates, the screen turns off first (Linux, thr
 all night. After wake-up it reconnects and redraws by itself. Without logind (macOS for now), the daemon notices the
 pause after wake-up and redraws the whole screen.
 
+IDE agent hosts can keep `claude` running after you close their tab or thread (PyCharm/GoLand Air keeps a
+detached `air-session` host, Zed keeps its agent adapter running). A session left waiting longer than `dormant_after`
+becomes dormant: it gives up its card for a "+N dormant" line and no longer keeps the screen out of idle mode. The
+first prompt in it brings the card back. The daemon never ends a session itself; `claude-turzx close` does, when you
+run it.
+
 Nothing leaves the machine. Prompt and response text is never read into the display or logs; only titles and
 numbers are. Cost is an API-equivalent estimate from per-message token usage. The exact figure replaces it when a
 session ends.
@@ -78,6 +84,7 @@ journalctl --user -u claude-turzx -f
 
 ```sh
 claude-turzx status [--json]           # current snapshot in the terminal
+claude-turzx close <pid|id|project>    # end a live session (SIGTERM); --dormant = all dormant ones, --force = even if busy
 claude-turzx run [--simulate out.png]  # foreground daemon (simulate = no hardware); -v for debug logs
 claude-turzx render --demo -o out/     # PNGs of the reference screens
 claude-turzx install-hooks | uninstall-hooks
@@ -104,6 +111,7 @@ idle_timeout = 900            # s without live sessions -> idle screen
 blink_resume_idle = 60        # blinking stops on keyboard/mouse input; resumes after this many s idle
 blink_limit = 600             # s of attention after which pulsing stops (highlight stays)
 session_idle_threshold = 1800 # s in YOUR TURN before a session counts as idle
+dormant_after = 3600          # s waiting (YOUR TURN or IDLE) before a session becomes dormant; 0 = never
 recent_max = 5
 show_cost = true
 privacy = false               # show project names instead of session titles

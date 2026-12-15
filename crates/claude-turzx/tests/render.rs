@@ -126,6 +126,20 @@ fn six_sessions_show_more_row_and_keep_attention() {
 }
 
 #[test]
+fn dormant_sessions_get_a_line_not_cards() {
+    let snap = scenario("dormant");
+    assert_eq!((snap.live.len(), snap.dormant.len()), (1, 2));
+    check("dormant", &r().dashboard(&snap, true, false));
+}
+
+#[test]
+fn dormant_count_joins_the_more_row() {
+    let mut snap = scenario("many");
+    snap.dormant = scenario("dormant").dormant[..1].to_vec();
+    check("many-dormant", &r().dashboard(&snap, true, false));
+}
+
+#[test]
 fn hide_cost_option() {
     let r = Renderer::new(RenderOptions {
         show_cost: false,

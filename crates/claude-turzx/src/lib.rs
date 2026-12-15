@@ -2,6 +2,7 @@
 
 pub mod blink;
 pub mod claude;
+pub mod close;
 pub mod config;
 pub mod daemon;
 pub mod hook;

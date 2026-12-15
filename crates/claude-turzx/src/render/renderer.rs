@@ -101,6 +101,16 @@ pub fn draw_bitmap(
     w
 }
 
+/// Text of the line that ends the session area: live sessions not shown, then dormant ones.
+fn overflow_line(more: usize, dormant: usize) -> Option<String> {
+    match (more, dormant) {
+        (0, 0) => None,
+        (m, 0) => Some(format!("+{m} more")),
+        (0, d) => Some(format!("+{d} dormant")),
+        (m, d) => Some(format!("+{m} more · {d} dormant")),
+    }
+}
+
 fn width(face: Face, size: f32, t: &str) -> f32 {
     font(face).width(size, t)
 }
@@ -370,6 +380,7 @@ impl Renderer {
 
     fn sessions(&self, c: &mut Canvas, snap: &ActivitySnapshot, borders: bool) {
         let live = &snap.live;
+        let dormant = snap.dormant.len();
         let cx = (th::WIDTH / 2) as f32;
         if live.is_empty() {
             let mid = ((th::SESSIONS_TOP as u32 + th::SESSIONS.y1) / 2) as f32;
@@ -396,22 +407,30 @@ impl Renderer {
                     th::TEXT_DIM,
                 );
             }
+            if let Some(line) = overflow_line(0, dormant) {
+                self.overflow(c, &line, mid + 40.0);
+            }
             return;
         }
-        if live.len() <= th::CARD_SLOTS {
-            for (i, s) in live.iter().enumerate() {
-                self.card(
-                    c,
-                    s,
-                    th::SESSIONS_TOP + i as f32 * (th::CARD_H + th::CARD_GAP),
-                    snap.now,
-                    borders,
-                );
+        // cards, unless a dormant line would not fit under a full set
+        if live.len() < th::CARD_SLOTS || (live.len() == th::CARD_SLOTS && dormant == 0) {
+            let mut y = th::SESSIONS_TOP;
+            for s in live {
+                self.card(c, s, y, snap.now, borders);
+                y += th::CARD_H + th::CARD_GAP;
+            }
+            if let Some(line) = overflow_line(0, dormant) {
+                self.overflow(c, &line, y + (th::COMPACT_H / 2.0).floor());
             }
             return;
         }
         // compact list; attention sessions come first so they are always visible
-        let (shown, more) = if live.len() <= th::COMPACT_SLOTS {
+        let rows = if dormant > 0 {
+            th::COMPACT_SLOTS - 1
+        } else {
+            th::COMPACT_SLOTS
+        };
+        let (shown, more) = if live.len() <= rows {
             (&live[..], 0)
         } else {
             (
@@ -424,19 +443,23 @@ impl Renderer {
             self.compact(c, s, y, snap.now, borders);
             y += th::COMPACT_H + th::COMPACT_GAP;
         }
-        if more > 0 {
-            let mid = y + (th::COMPACT_H / 2.0).floor();
-            text(
-                c,
-                Face::InterMedium,
-                15.0,
-                cx,
-                mid,
-                HAlign::Center,
-                &format!("+{more} more"),
-                th::TEXT_MUTED,
-            );
+        if let Some(line) = overflow_line(more, dormant) {
+            self.overflow(c, &line, y + (th::COMPACT_H / 2.0).floor());
         }
+    }
+
+    /// Muted "+N more" / "+N dormant" line centred on `mid`.
+    fn overflow(&self, c: &mut Canvas, line: &str, mid: f32) {
+        text(
+            c,
+            Face::InterMedium,
+            15.0,
+            (th::WIDTH / 2) as f32,
+            mid,
+            HAlign::Center,
+            line,
+            th::TEXT_MUTED,
+        );
     }
 
     /// State pill right-aligned at `right`; returns its left x.

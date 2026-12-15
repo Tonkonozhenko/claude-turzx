@@ -159,6 +159,8 @@ pub struct ActivitySnapshot {
     pub now: f64,
     /// Sorted: attention first (see [`sort_sessions`]).
     pub live: Vec<Session>,
+    /// Live sessions left waiting longer than `dormant_after`: no card, no attention.
+    pub dormant: Vec<Session>,
     pub recent: Vec<RecentSession>,
     pub totals: DailyTotals,
     pub last_ended_at: Option<f64>,
@@ -178,11 +180,18 @@ impl ActivitySnapshot {
         ActivitySnapshot {
             now,
             live,
+            dormant: Vec::new(),
             recent,
             totals,
             last_ended_at,
             limits,
         }
+    }
+
+    pub fn with_dormant(mut self, mut dormant: Vec<Session>) -> ActivitySnapshot {
+        sort_sessions(&mut dormant);
+        self.dormant = dormant;
+        self
     }
 
     pub fn attention(&self) -> Vec<&Session> {

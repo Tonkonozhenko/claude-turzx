@@ -27,6 +27,8 @@ pub struct Config {
     pub blink_resume_idle: f64,
     /// Waiting-input longer than this -> idle.
     pub session_idle_threshold: f64,
+    /// Waiting (input or idle) longer than this -> dormant: no card, no attention; 0 = off.
+    pub dormant_after: f64,
     // content
     pub recent_max: usize,
     pub show_cost: bool,
@@ -52,6 +54,7 @@ impl Default for Config {
             blink_limit: 10.0 * 60.0,
             blink_resume_idle: 60.0,
             session_idle_threshold: 30.0 * 60.0,
+            dormant_after: 60.0 * 60.0,
             recent_max: 5,
             show_cost: true,
             privacy: false,
@@ -146,6 +149,7 @@ fn apply(cfg: &mut Config, text: &str) -> Result<(), ConfigError> {
             "blink_limit" => cfg.blink_limit = num()?,
             "blink_resume_idle" => cfg.blink_resume_idle = num()?,
             "session_idle_threshold" => cfg.session_idle_threshold = num()?,
+            "dormant_after" => cfg.dormant_after = num()?.max(0.0),
             "recent_max" => cfg.recent_max = num()?.max(0.0) as usize,
             "show_cost" => cfg.show_cost = boolean()?,
             "privacy" => cfg.privacy = boolean()?,
@@ -179,6 +183,17 @@ mod tests {
         assert_eq!(cfg.panel_saturation, 1.0);
         apply(&mut cfg, "panel_saturation = 2.4").unwrap();
         assert_eq!(cfg.panel_saturation, 2.4);
+    }
+
+    #[test]
+    fn dormant_after_default_custom_and_off() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.dormant_after, 3600.0);
+        apply(&mut cfg, "dormant_after = 7200").unwrap();
+        assert_eq!(cfg.dormant_after, 7200.0);
+        apply(&mut cfg, "dormant_after = 0").unwrap();
+        assert_eq!(cfg.dormant_after, 0.0);
+        assert!(apply(&mut cfg, "dormant_after = \"1h\"").is_err());
     }
 
     #[test]

@@ -202,4 +202,14 @@ mod tests {
             Mode::Dashboard
         );
     }
+
+    #[test]
+    fn only_dormant_sessions_is_idle() {
+        let bc = BlinkController::new(Config::default(), None);
+        let mut snap = scenario("dashboard");
+        snap.dormant = std::mem::take(&mut snap.live);
+        snap.last_ended_at = None;
+        assert!(bc.is_idle(&snap, snap.now));
+        assert_eq!(bc.frame(&snap, snap.now).mode, Mode::Idle);
+    }
 }

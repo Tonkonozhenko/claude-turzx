@@ -280,6 +280,7 @@ pub fn build<D: Display>(cfg: &Config, display: D) -> Daemon<D> {
     .with_limits(&cfg.limits_file)
     .with_models(cfg.models_dir());
     tracker.idle_threshold = cfg.session_idle_threshold;
+    tracker.dormant_after = cfg.dormant_after;
     tracker.recent_max = cfg.recent_max;
     tracker.sweep_models(wall_clock());
     // replay from the start: restores attention state after a restart
@@ -714,6 +715,26 @@ mod tests {
 
         let now = env.clock.get();
         env.registry.borrow_mut().push(reg("s2", "busy", now, now));
+        let frames = env.run_for(3.0);
+        assert_eq!(frames.last().unwrap().mode, Mode::Dashboard);
+        assert_eq!(env.daemon.display.brightness, Some(cfg.brightness));
+    }
+
+    #[test]
+    fn dormant_session_idles_then_wakes_on_prompt() {
+        let mut env = Env::new(None, TestClock::at(t0()));
+        let cfg = env.cfg.clone();
+        env.run_for(1.0);
+        env.hook("Stop", None);
+        let now = env.clock.get();
+        env.registry.borrow_mut()[0] = reg("s1", "idle", now, t0() - 600.0);
+        env.run_for(3.0);
+        // left waiting past dormant_after: the session no longer keeps the dashboard on
+        env.clock.set(env.clock.get() + cfg.dormant_after + 1.0);
+        assert_eq!(env.run_for(1.0).last().unwrap().mode, Mode::Idle);
+        assert_eq!(env.daemon.display.brightness, Some(cfg.brightness_dim));
+
+        env.hook("UserPromptSubmit", None);
         let frames = env.run_for(3.0);
         assert_eq!(frames.last().unwrap().mode, Mode::Dashboard);
         assert_eq!(env.daemon.display.brightness, Some(cfg.brightness));

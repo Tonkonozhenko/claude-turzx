@@ -1,5 +1,6 @@
 //! `claude-turzx`: Claude Code activity on a TURZX 3.5" USB screen.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,12 +9,13 @@ use clap::{Parser, Subcommand};
 use claude_turzx::claude::events::EventTail;
 use claude_turzx::claude::registry::read_registry;
 use claude_turzx::config::{self, Config};
+use claude_turzx::model::{ActivitySnapshot, Session};
 use claude_turzx::render::demo::render_demo;
 use claude_turzx::render::format::fmt_reset;
 use claude_turzx::render::renderer::RenderOptions;
 use claude_turzx::render::theme;
 use claude_turzx::tracker::Tracker;
-use claude_turzx::{daemon, hook, hooks_install, input, statusline};
+use claude_turzx::{close, daemon, hook, hooks_install, input, statusline};
 use turzx::Sim;
 
 #[derive(Parser)]
@@ -46,6 +48,18 @@ enum Cmd {
         /// Machine-readable output.
         #[arg(long)]
         json: bool,
+    },
+    /// End a live session: SIGTERM to its Claude Code process.
+    #[command(group(clap::ArgGroup::new("which").required(true).args(["target", "dormant"])))]
+    Close {
+        /// Pid, session-id prefix (4+ characters) or project name.
+        target: Option<String>,
+        /// Close every dormant session.
+        #[arg(long)]
+        dormant: bool,
+        /// Also close a session that is working or waiting for permission.
+        #[arg(long)]
+        force: bool,
     },
     /// Render screens to PNG without hardware.
     Render {
@@ -108,6 +122,11 @@ fn main() -> ExitCode {
     let res = match cli.cmd {
         Cmd::Run { simulate } => run(&cfg, simulate),
         Cmd::Status { json } => status(&cfg, json),
+        Cmd::Close {
+            target,
+            dormant,
+            force,
+        } => close(&cfg, target.as_deref(), force, dormant),
         Cmd::Render { out, .. } => render(&cfg, &out),
         Cmd::InstallHooks {
             command,
@@ -138,7 +157,8 @@ fn run(cfg: &Config, simulate: Option<PathBuf>) -> Result {
     Ok(())
 }
 
-fn status(cfg: &Config, json: bool) -> Result {
+/// One snapshot of the current activity, built the way the daemon builds it.
+fn snapshot(cfg: &Config, now: f64) -> ActivitySnapshot {
     let mut tracker = Tracker::new(
         cfg.sessions_dir(),
         cfg.projects_dir(),
@@ -147,18 +167,96 @@ fn status(cfg: &Config, json: bool) -> Result {
     .with_limits(&cfg.limits_file)
     .with_models(cfg.models_dir());
     tracker.idle_threshold = cfg.session_idle_threshold;
+    tracker.dormant_after = cfg.dormant_after;
     tracker.recent_max = cfg.recent_max;
     tracker.apply_events(&EventTail::new(&cfg.events_file, true).read());
+    tracker.snapshot(now)
+}
+
+fn close(cfg: &Config, target: Option<&str>, force: bool, dormant: bool) -> Result {
+    let snap = snapshot(cfg, input::wall_clock());
+    let starts: HashMap<String, Option<String>> = read_registry(&cfg.sessions_dir())
+        .into_iter()
+        .map(|e| (e.session_id, e.proc_start))
+        .collect();
+    let is_dormant = |s: &Session| snap.dormant.iter().any(|d| d.session_id == s.session_id);
+    let list = |sessions: &[&Session]| {
+        for s in sessions {
+            eprintln!("{}", close::describe(s, is_dormant(s)));
+        }
+    };
+    let targets: Vec<&Session> = if dormant {
+        if snap.dormant.is_empty() {
+            println!("no dormant sessions");
+            return Ok(());
+        }
+        snap.dormant.iter().collect()
+    } else {
+        let target = target.expect("clap requires a target without --dormant");
+        let all: Vec<&Session> = snap.live.iter().chain(&snap.dormant).collect();
+        match close::pick(&all, target) {
+            close::Pick::One(s) => {
+                if let Some(why) = close::refusal(s, force) {
+                    return Err(why.into());
+                }
+                vec![s]
+            }
+            close::Pick::Ambiguous(found) => {
+                eprintln!("{target:?} matches {} sessions:", found.len());
+                list(&found);
+                return Err("give a pid or a session-id prefix instead".into());
+            }
+            close::Pick::NotFound => {
+                eprintln!("no live session matches {target:?}; live sessions:");
+                list(&all);
+                return Err("nothing closed".into());
+            }
+        }
+    };
+    let mut failed = 0;
+    for s in targets {
+        let start = starts.get(&s.session_id).cloned().flatten();
+        let what = format!("{} (pid {}, {})", s.project, s.pid, s.title);
+        match close::terminate(s.pid, start.as_deref(), close::EXIT_WAIT) {
+            close::Outcome::Closed => println!("closed {what}"),
+            outcome => {
+                failed += 1;
+                let why = match outcome {
+                    close::Outcome::StillRunning => format!(
+                        "still running {}s after SIGTERM",
+                        close::EXIT_WAIT.as_secs()
+                    ),
+                    close::Outcome::NotRegistered => {
+                        "not signalled: the pid no longer belongs to this session".into()
+                    }
+                    close::Outcome::NoStartTime => {
+                        "not signalled: the registry has no process start time to check".into()
+                    }
+                    close::Outcome::Failed(e) => format!("SIGTERM failed: {e}"),
+                    close::Outcome::Closed => unreachable!(),
+                };
+                eprintln!("{what}: {why}");
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} session(s) not closed").into());
+    }
+    Ok(())
+}
+
+fn status(cfg: &Config, json: bool) -> Result {
     let now = input::wall_clock();
-    let snap = tracker.snapshot(now);
+    let snap = snapshot(cfg, now);
     if json {
         println!("{}", serde_json::to_string_pretty(&snap)?);
         return Ok(());
     }
-    for s in &snap.live {
+    let rows = snap.live.iter().map(|s| (s.state.as_str(), s));
+    for (state, s) in rows.chain(snap.dormant.iter().map(|s| ("dormant", s))) {
         println!(
             "{:17} {:7.0}s  {:20} {}",
-            s.state.as_str(),
+            state,
             s.elapsed(now),
             s.project,
             s.title

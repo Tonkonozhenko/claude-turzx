@@ -148,7 +148,7 @@ fn snap(live: Vec<Session>, last_ended_at: Option<f64>) -> ActivitySnapshot {
     )
 }
 
-/// Named scenarios: `dashboard`, `attention`, `many`, `empty`.
+/// Named scenarios: `dashboard`, `attention`, `many`, `dormant`, `empty`.
 pub fn scenario(name: &str) -> ActivitySnapshot {
     let snap = base_scenario(name);
     match name {
@@ -299,6 +299,33 @@ fn base_scenario(name: &str) -> ActivitySnapshot {
             "p", // answering from the phone
         ),
         "empty" => snap(vec![], Some(now() - 180.0)),
+        "dormant" => {
+            // one card at work; two sessions an IDE left running hours ago
+            let mut snap = base_scenario("dashboard");
+            snap.live.truncate(1);
+            snap.with_dormant(vec![
+                s(
+                    "d1",
+                    "Nightly data sync",
+                    "etl-jobs",
+                    S::Idle,
+                    5.0 * 3600.0,
+                    4.0 * 3600.0,
+                    OPUS,
+                    None,
+                ),
+                s(
+                    "d2",
+                    "Docker release config",
+                    "web-app",
+                    S::Idle,
+                    3.0 * 3600.0,
+                    2.0 * 3600.0,
+                    OPUS,
+                    None,
+                ),
+            ])
+        }
         other => panic!("unknown scenario {other}"),
     }
 }
@@ -317,6 +344,7 @@ pub fn render_demo(out: &Path, opts: RenderOptions) -> std::io::Result<Vec<PathB
         ("blink-a", r.dashboard(&attention, true, true)),
         ("blink-b", r.dashboard(&attention, false, false)),
         ("many", r.dashboard(&scenario("many"), true, false)),
+        ("dormant", r.dashboard(&scenario("dormant"), true, false)),
         ("empty", r.dashboard(&scenario("empty"), true, false)),
         ("idle", r.idle(&scenario("empty"), (0, 0))),
     ];
