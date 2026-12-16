@@ -896,6 +896,19 @@ impl Renderer {
             th::TEXT_DIM,
         );
         if let Some(w) = &lim.week {
+            if w.resets_at.is_some() {
+                let wl = width(Face::MonoBold, 11.0, "WEEK ");
+                text(
+                    c,
+                    Face::MonoRegular,
+                    11.0,
+                    wx0 + wl,
+                    top,
+                    HAlign::Left,
+                    &fmt_reset(w.resets_at, snap.now),
+                    th::TEXT_MUTED,
+                );
+            }
             text(
                 c,
                 Face::MonoBold,
